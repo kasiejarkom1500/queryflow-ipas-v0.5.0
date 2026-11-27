@@ -654,11 +654,35 @@ function renderGroups(): void {
         });
         try {
           const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-          if (tab?.id === undefined) throw new Error("Aktifkan tab FASIH SQL Lab.");
+          if (tab?.id === undefined) throw new Error("Aktifkan tab FASIH SQL Lab atau IPAS Workspace.");
           tabId = tab.id;
           activeRun = { runId, tabId };
           run.textContent = "■ Stop";
           run.classList.add("stop-button");
+          // IPAS: its own XLS export per 5.000-row page — never the FASIH
+          // DOM/result collector (same branch as Run Folder).
+          if (await detectIpasMode()) {
+            try {
+              const result = await runIpasSqlPages({
+                sql: file.content,
+                label: file.path,
+                tabId: tab.id,
+                runId,
+                startRow,
+                maxRows,
+                delaySeconds: 0,
+                isStopped: () => stopRequested,
+                signal: controller.signal,
+                onStatus: (message) => {
+                  status.textContent = message;
+                },
+              });
+              status.textContent = `Selesai (IPAS): ${result.rows.toLocaleString("id-ID")} baris · ${result.pages} halaman · tiap halaman 1 file XLS dari IPAS.`;
+            } catch (error) {
+              status.textContent = error instanceof Error ? error.message : "Run IPAS gagal.";
+            }
+            return;
+          }
           await collectQuery(
             (offset, _limit, iteration) => {
               status.textContent = formatRunProgress({

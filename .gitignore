@@ -12,3 +12,4 @@ query-results/
 *.xlsx
 *.csv
 *.sql
+*.patch
