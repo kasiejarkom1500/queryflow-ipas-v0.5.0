@@ -81,10 +81,40 @@ export function parseResultRowCount(text: string): number | null {
   return null;
 }
 
-/** A page is ready to export only when BOTH "COMPLETED" and "Data berhasil dimuat." are shown. */
+/**
+ * A page is COMPLETED when the status shows COMPLETED. The phrase
+ * "Data berhasil dimuat." is NOT required: on 2026-11-26 a real IPAS run
+ * finished with footer "Completed / 15.7s / 5 rows / Job ID: 625be1d0-… /
+ * Submit: 16:14:25 WIB / Start: 16:14:25 WIB / Finish: 16:14:41 WIB" and
+ * results already displayed, but no "Data berhasil dimuat." line — the old
+ * gate (COMPLETED AND that phrase) stalled until the 4-minute timeout while
+ * the Stop button stayed active. The runner additionally guards against a
+ * stale COMPLETED from a previous job via isIpasNewJobCompleted().
+ */
 export function isIpasCompleted(statusText: string): boolean {
   return /COMPLETED/i.test(statusText);
-  //  && /Data berhasil dimuat/i.test(statusText);
+}
+
+/**
+ * True when the status shows COMPLETED for a NEW job, not the previous run's
+ * COMPLETED still on screen. A new Job ID proves it; having seen the job go
+ * through Running/EXECUTING proves it too; with no previous Job ID to compare
+ * against, COMPLETED alone is accepted (the runner then still verifies the
+ * results table is populated and the row count parses).
+ */
+export function isIpasNewJobCompleted(statusText: string, prevJobId: string | undefined, seenExecuting: boolean): boolean {
+  if (!isIpasCompleted(statusText)) return false;
+  const jobId = extractJobId(statusText);
+  if (jobId && prevJobId && jobId === prevJobId && !seenExecuting) return false;
+  return true;
+}
+
+/** Returns the first status line mentioning FAILED or ERROR, if any. */
+export function extractIpasErrorLine(text: string): string | undefined {
+  const logStart = text.search(/Execution Log/i);
+  const searchable = logStart >= 0 ? text.slice(logStart) : text;
+  const line = searchable.split(/\r?\n/).map((entry) => entry.trim()).find((entry) => /\b(FAILED|ERROR)\b/i.test(entry));
+  return line || undefined;
 }
 
 /** Extracts the Job ID from status text, e.g. "Job ID: ea45da38-bfe1-4e45-8593-b31c92793150". */

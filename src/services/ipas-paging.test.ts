@@ -3,9 +3,11 @@ import {
   IPAS_PAGE_SIZE,
   buildPagedSql,
   ensureOrderBy,
+  extractIpasErrorLine,
   extractJobId,
   hasTopLevelOrderBy,
   isIpasCompleted,
+  isIpasNewJobCompleted,
   isIpasWorkspaceUrl,
   parseResultRowCount,
 } from "./ipas-paging";
@@ -69,11 +71,35 @@ describe("parseResultRowCount", () => {
 });
 
 describe("isIpasCompleted", () => {
-  it("needs BOTH COMPLETED and 'Data berhasil dimuat.'", () => {
+  it("needs COMPLETED only — 'Data berhasil dimuat.' is not required", () => {
+    // Real run 2026-11-26: footer "Completed / 15.7s / 5 rows / Job ID:
+    // 625be1d0-… / Submit: 16:14:25 WIB / Start: 16:14:25 WIB /
+    // Finish: 16:14:41 WIB" with results displayed and NO
+    // "Data berhasil dimuat." line anywhere.
     expect(isIpasCompleted("✓ COMPLETED 3.8s 1.000 rows Data berhasil dimuat.")).toBe(true);
-    expect(isIpasCompleted("✓ COMPLETED 3.8s 1.000 rows")).toBe(false);
+    expect(isIpasCompleted("Completed\n15.7s\n5 rows\nJob ID: 625be1d0-f786-4613-b6ac-b20aa69caef3")).toBe(true);
+    expect(isIpasCompleted("✓ COMPLETED 3.8s 1.000 rows")).toBe(true);
     expect(isIpasCompleted("Data berhasil dimuat.")).toBe(false);
     expect(isIpasCompleted("EXECUTING... Memuat data hasil eksekusi...")).toBe(false);
+  });
+});
+
+describe("isIpasNewJobCompleted", () => {
+  it("rejects the previous job's COMPLETED until a new job id or an EXECUTING phase is seen", () => {
+    const oldJob = "Completed\nJob ID: aaaaaaaa-1111-2222-3333-444444444444";
+    expect(isIpasNewJobCompleted(oldJob, "aaaaaaaa-1111-2222-3333-444444444444", false)).toBe(false);
+    expect(isIpasNewJobCompleted(oldJob, "aaaaaaaa-1111-2222-3333-444444444444", true)).toBe(true);
+    expect(isIpasNewJobCompleted("Completed\nJob ID: 625be1d0-f786-4613-b6ac-b20aa69caef3", "aaaaaaaa-1111-2222-3333-444444444444", false)).toBe(true);
+    expect(isIpasNewJobCompleted("Completed\nJob ID: 625be1d0-f786-4613-b6ac-b20aa69caef3", undefined, false)).toBe(true);
+    expect(isIpasNewJobCompleted("EXECUTING...", undefined, true)).toBe(false);
+  });
+});
+
+describe("extractIpasErrorLine", () => {
+  it("returns the FAILED/ERROR line, not the panel header", () => {
+    const text = "Node SQL Agent\nKunci Node Tidak Terkunci\nExecution Log & Results\nFAILED: Spark job failed: table not found";
+    expect(extractIpasErrorLine(text)).toBe("FAILED: Spark job failed: table not found");
+    expect(extractIpasErrorLine("Completed\n15.7s\n5 rows")).toBeUndefined();
   });
 });
 

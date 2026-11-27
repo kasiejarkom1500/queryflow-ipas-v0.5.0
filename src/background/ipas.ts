@@ -195,27 +195,54 @@ export async function runIpasPageExport(
       throw new Error("Tombol Run IPAS tidak ditemukan. Buka panel SQL Agent 1 terlebih dahulu.");
     }
     throwIfCancelled();
+    // Job ID of the previous run, if any: a stale COMPLETED from that run
+    // must not be mistaken for this run finishing (see polling below).
+    const prevJobId = extractJobId((scope as HTMLElement).innerText ?? document.body.innerText ?? "");
     runButton.click();
 
-    // --- 4. Poll until COMPLETED + "Data berhasil dimuat." ---
+    // --- 4. Poll until COMPLETED for THIS job ---
+    // Gate is COMPLETED alone, NOT "Data berhasil dimuat.": a real run on
+    // 2026-11-26 finished with footer "Completed / 15.7s / 5 rows /
+    // Job ID: 625be1d0-… / Submit: 16:14:25 WIB / Start: 16:14:25 WIB /
+    // Finish: 16:14:41 WIB" and results displayed, with NO
+    // "Data berhasil dimuat." line anywhere — the old two-phrase gate stalled
+    // until the 4-minute timeout with Stop still active. A stale COMPLETED
+    // is guarded against by requiring a new Job ID, or having seen the job
+    // pass through Running/EXECUTING. Progress is reported so the panel does
+    // not sit silent while polling.
     const deadline = Date.now() + 240_000;
     let statusText = "";
     let completed = false;
+    let seenExecuting = false;
+    let lastProgressAt = 0;
     while (Date.now() < deadline) {
       await sleep(500);
       throwIfCancelled();
       statusText = (scope as HTMLElement).innerText ?? document.body.innerText ?? "";
-      if (/COMPLETED/i.test(statusText)) {
+      if (/Running|EXECUTING/i.test(statusText)) seenExecuting = true;
+      if (Date.now() - lastProgressAt >= 5000) {
+        lastProgressAt = Date.now();
+        window.postMessage({
+          source: "queryflow-sql-run-progress",
+          progress: { runId, path: label, iteration: 1, state: "running", rowsCollected: offset },
+        }, window.location.origin);
+      }
+      const logStart = statusText.search(/Execution Log/i);
+      const searchable = logStart >= 0 ? statusText.slice(logStart) : statusText;
+      const errorLine = searchable.split(/\r?\n/).map((entry) => entry.trim()).find((entry) => /\b(FAILED|ERROR)\b/i.test(entry));
+      if (errorLine && !/COMPLETED/i.test(statusText)) {
+        throw new Error(`Query IPAS gagal: ${errorLine}`);
+      }
+      const jobIdNow = extractJobId(statusText);
+      if (/COMPLETED/i.test(statusText) && (jobIdNow === undefined || prevJobId === undefined || jobIdNow !== prevJobId || seenExecuting)) {
         completed = true;
         break;
-      }
-      if (/FAILED/i.test(statusText) || /\bERROR\b/i.test(statusText)) {
-        throw new Error(`Query IPAS gagal: ${statusText.slice(0, 300)}`);
       }
     }
     if (!completed) {
       clickCancelJob(scope);
-      throw new Error("Batas tunggu 4 menit tercapai; hasil IPAS belum COMPLETED.");
+      const tail = statusText.split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean).slice(-5).join(" | ");
+      throw new Error(`Batas tunggu 4 menit tercapai; hasil IPAS belum COMPLETED. Status terakhir: ${tail || "(tidak terbaca)"}`);
     }
 
     // --- 5. Read the row count and Job ID from the status footer ---
