@@ -252,6 +252,24 @@ export async function runIpasPageExport(
     }
     const jobId = extractJobId(statusText);
 
+    // A page that returns 0 rows has nothing to export: no results table
+    // to check and no XLS to click. This is the normal end of paging when
+    // a file's total is an exact multiple of 5.000 (the last full page is
+    // followed by one empty page), and also a genuinely empty result.
+    // Returning ok here lets the caller stop cleanly instead of failing
+    // with "Tabel hasil IPAS belum termuat" after every page downloaded.
+    if (rows === 0) {
+      return {
+        ok: true,
+        message: `${label}: 0 baris — tidak ada file XLS.`,
+        rows: 0,
+        jobId,
+        hasMore: false,
+        offset,
+        limit,
+      };
+    }
+
     // The results table must be populated before export is meaningful.
     const table = scope.querySelector("table") ?? document.querySelector("table");
     if (!table || (table.textContent ?? "").trim().length === 0) {

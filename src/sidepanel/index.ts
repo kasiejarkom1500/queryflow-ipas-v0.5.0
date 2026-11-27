@@ -487,28 +487,44 @@ function renderGroups(): void {
         if (await detectIpasMode()) {
           let totalRows = 0;
           let totalPages = 0;
+          let succeeded = 0;
+          const failed: { name: string; message: string }[] = [];
           for (const [index, file] of filesToRun.entries()) {
             if (batchStopRequested) throw new Error("Run Folder dihentikan oleh pengguna.");
             const runId = createRunId();
             batchRunId = runId;
-            const result = await runIpasSqlPages({
-              sql: file.content,
-              label: file.path,
-              tabId: tab.id,
-              runId,
-              startRow,
-              maxRows,
-              delaySeconds: 0,
-              isStopped: () => batchStopRequested,
-              signal: batchController.signal,
-              onStatus: (message) => {
-                batchStatus.textContent = `${index + 1}/${filesToRun.length}: ${file.name} — ${message}`;
-              },
-            });
-            totalRows += result.rows;
-            totalPages += result.pages;
+            try {
+              const result = await runIpasSqlPages({
+                sql: file.content,
+                label: file.path,
+                tabId: tab.id,
+                runId,
+                startRow,
+                maxRows,
+                delaySeconds: 0,
+                isStopped: () => batchStopRequested,
+                signal: batchController.signal,
+                onStatus: (message) => {
+                  batchStatus.textContent = `${index + 1}/${filesToRun.length}: ${file.name} — ${message}`;
+                },
+              });
+              totalRows += result.rows;
+              totalPages += result.pages;
+              succeeded += 1;
+            } catch (error) {
+              // A user Stop must still abort the whole folder at once;
+              // a failed file must not: its XLS pages already downloaded
+              // stay downloaded, and the remaining files still run.
+              if (batchStopRequested || (error instanceof Error && /dihentikan oleh pengguna/i.test(error.message))) throw error;
+              const message = error instanceof Error ? error.message : "Run IPAS gagal.";
+              failed.push({ name: file.name, message });
+              batchStatus.textContent = `${index + 1}/${filesToRun.length}: ${file.name} — GAGAL: ${message} (lanjut ke file berikutnya)`;
+            }
           }
-          batchStatus.textContent = `Selesai (IPAS): ${totalRows.toLocaleString("id-ID")} baris · ${totalPages} halaman · tiap halaman 1 file XLS dari IPAS.`;
+          const done = `Selesai (IPAS): ${totalRows.toLocaleString("id-ID")} baris · ${totalPages} halaman · tiap halaman 1 file XLS dari IPAS.`;
+          batchStatus.textContent = failed.length === 0
+            ? done
+            : `${done} ${succeeded}/${filesToRun.length} file berhasil, ${failed.length} gagal: ${failed.map((entry) => `${entry.name} (${entry.message})`).join("; ")}.`;
           return;
         }
 
@@ -1087,6 +1103,13 @@ async function runIpasSqlPages(options: IpasSqlPagesOptions): Promise<{ rows: nu
     } satisfies ExtensionMessage)) as IpasPageResponse;
     if (!response.ok) throw new Error(response.message);
     rows += response.rows;
+    // A 0-row page is the clean end of paging (exact multiple of 5.000,
+    // or an empty result): it downloads no XLS and counts as no page.
+    if (response.rows === 0) {
+      options.onStatus(`${label} — 0 baris, tidak ada file XLS (akhir data).`);
+      await clearRun(options.runId, options.tabId);
+      break;
+    }
     pages += 1;
     options.onStatus(`${label} — ${response.rows.toLocaleString("id-ID")} baris · XLS diunduh${response.downloadFilename ? ` (${response.downloadFilename})` : ""}.`);
     await clearRun(options.runId, options.tabId);
